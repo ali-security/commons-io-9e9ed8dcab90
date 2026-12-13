@@ -1,0 +1,71 @@
+name: seal-build
+
+# Upstream commons-io 2.4 has no GitHub Actions CI. This workflow reproduces the
+# release build: Maven 3.3.9 drives the build, and commons-parent's own
+# `java-1.6` profile forks javac and the surefire test JVM onto a real JDK 6
+# (the release manifest says Build-Jdk 1.6.0_31). Maven itself runs on JDK 8
+# because Maven 3.3.x needs Java 7+ and JDK 6 cannot TLS-handshake Maven Central.
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MAVEN_VERSION: 3.3.9
+      ZULU6: zulu6.22.0.3-jdk6.0.119-linux_x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 8 (runs Maven)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Cache JDK 6 and Maven 3.3.9
+        id: tools-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tools
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ZULU6 }}-maven-${{ env.MAVEN_VERSION }}
+
+      - name: Download JDK 6 and Maven 3.3.9
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/tools
+          curl -fsSL "https://cdn.azul.com/zulu/bin/${ZULU6}.tar.gz" | tar -xz -C ~/tools
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" | tar -xz -C ~/tools
+
+      - name: Configure toolchain
+        run: |
+          echo "JAVA_1_6_HOME=$HOME/tools/${ZULU6}" >> "$GITHUB_ENV"
+          echo "$HOME/tools/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain
+        run: |
+          mvn -version
+          "$JAVA_1_6_HOME/bin/java" -version
+
+      - name: Build and test
+        run: |
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn -B -V -Pjava-1.6 clean package jar:test-jar -Dtest="${{ inputs.test-filter }}" -DfailIfNoTests=false
+          else
+            mvn -B -V -Pjava-1.6 clean package jar:test-jar
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: commons-io-jars
+          path: |
+            target/commons-io-*.jar
+          if-no-files-found: error
